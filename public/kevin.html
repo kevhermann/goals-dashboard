@@ -1,0 +1,1435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>KEVIN: THE GAME</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    width:100%; height:100%;
+    background:#0d0d0d;
+    color:#f0e6d3;
+    font-family: 'Courier New', ui-monospace, monospace;
+    overflow:hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  body { display:flex; align-items:center; justify-content:center; }
+  #wrap { position:relative; }
+  #title {
+    position:absolute; top:-30px; left:0;
+    font-size:11px; letter-spacing:0.35em;
+    color:#c8732a; text-transform:uppercase;
+  }
+  #foot {
+    position:absolute; bottom:-22px; left:0; right:0;
+    font-size:10px; letter-spacing:0.18em;
+    color:#6b5d4a; text-transform:uppercase;
+    display:flex; justify-content:space-between;
+  }
+  canvas {
+    display:block; background:#0d0d0d;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    border:1px solid #2a1f14;
+    box-shadow:0 0 60px rgba(200,115,42,0.06);
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="title">Kevin · The Game</div>
+  <canvas id="game" width="800" height="600"></canvas>
+  <div id="foot">
+    <span>WASD / ARROWS · MOVE</span>
+    <span>SPACE · INTERACT</span>
+    <span>ESC · INVENTORY</span>
+  </div>
+</div>
+<script>
+'use strict';
+
+// =========================================================
+// KEVIN: THE GAME
+// =========================================================
+
+const TILE = 32;
+const W = 800, H = 600;
+const HUD_H = 56;
+
+const COL = {
+  bg:     '#0d0d0d',
+  accent: '#c8732a',
+  text:   '#f0e6d3',
+  dim:    '#6b5d4a',
+  dark:   '#2a1f14',
+  red:    '#a0432a',
+  ok:     '#6ba368',
+  cool:   '#4a6b8a',
+};
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// =========================================================
+// ZONES
+// Each zone is rendered into a 25 x 17 tile play area below the HUD.
+// Walls are pixel rectangles. NPCs / items / portals positioned in pixels.
+// =========================================================
+
+function rect(x,y,w,h){ return {x,y,w,h}; }
+
+const ZONES = {
+
+  lisbon: {
+    name: 'LISBON',
+    sub:  'Príncipe Real · 19:40',
+    ground: '#3a2418',
+    accent: '#c8732a',
+    tint:   null,
+    walls: [
+      // outer frame
+      rect(0, HUD_H, W, 8),
+      rect(0, H-8, W, 8),
+      rect(0, HUD_H, 8, H-HUD_H),
+      rect(W-8, HUD_H, 8, H-HUD_H),
+      // tram tracks (decorative wall – low fence on north)
+      rect(80, HUD_H+40, W-160, 4),
+      // a couple of tiled benches / planters
+      rect(220, 280, 64, 18),
+      rect(520, 360, 80, 18),
+      rect(120, 440, 40, 40),  // azulejo planter
+      rect(640, 200, 40, 40),  // azulejo planter
+    ],
+    decor: 'lisbon',
+    npcs: [
+      { id:'orthopedist', x: 220, y: 200, name:'ORTHOPEDIST', color:'#d8d2c4',
+        lines:[
+          'Soleus tear. Grade two.',
+          'You need six weeks off that leg.',
+          'Rest isn’t failure. It’s the work.',
+          '(Press SPACE to accept the recovery walk.)',
+        ],
+        onDone: () => startRugged(),
+      },
+      { id:'cafe',  x: 540, y: 320, name:'CAFÉ OWNER', color:'#c8732a',
+        lines:[
+          'You came back. Good.',
+          'The lease is complicated. Everything worth having is.',
+          'Talk to the landlord by the miradouro.',
+        ],
+      },
+      { id:'landlord', x: 700, y: 480, name:'LANDLORD', color:'#8a5a2b',
+        lines:[
+          'Príncipe Real is not for everyone.',
+          'But the bones are good. The light is better.',
+          '(He nods toward the alley.)',
+        ],
+      },
+    ],
+    items: [
+      { id:'vinyl', x: 280, y: 480, name:'Vinyl Record (Jazz)',
+        sprite:'vinyl', stat:{style:10}, msg:'Picked up: Vinyl Record (+10 STYLE)' },
+      // Hidden chest – the denim jacket
+      { id:'denim', x: 660, y: 250, name:'Vintage Denim Jacket',
+        sprite:'chest', hidden:true, stat:{style:15},
+        msg:'Hidden chest! Vintage Denim Jacket (+15 STYLE)' },
+    ],
+    portals: [
+      { x: W-24, y: 280, w: 16, h: 80, to:'barcelona', tx: 40, ty: 300, label:'→ BARCELONA' },
+    ],
+  },
+
+  barcelona: {
+    name: 'BARCELONA',
+    sub:  'Gràcia · dusk',
+    ground: '#2a2418',
+    accent: '#c8732a',
+    walls: [
+      rect(0, HUD_H, W, 8),
+      rect(0, H-8, W, 8),
+      rect(0, HUD_H, 8, H-HUD_H),
+      rect(W-8, HUD_H, 8, H-HUD_H),
+      // narrow streets – modernist columns
+      rect(180, 140, 24, 100),
+      rect(180, 320, 24, 100),
+      rect(560, 140, 24, 100),
+      rect(560, 320, 24, 100),
+      // gallery wall (MACBA-ish)
+      rect(280, 460, 240, 14),
+    ],
+    decor: 'barcelona',
+    npcs: [
+      // 3 locals (the REFINED puzzle: vendor → curator → meg)
+      { id:'vendor', x: 110, y: 200, name:'STREET VENDOR', color:'#d8a86b',
+        lines:[
+          'You looking for the right neighborhood?',
+          'Start where the produce is honest.',
+          'Then ask the curator.  Then ask Meg.',
+        ],
+        onDone: () => refinedStep('vendor'),
+      },
+      { id:'curator', x: 420, y: 220, name:'CURATOR', color:'#a0a8b0',
+        lines:[
+          'MACBA is loud. Gràcia listens.',
+          'There is a small room above the bar on Verdi.',
+          'That’s where she should play.',
+        ],
+        onDone: () => refinedStep('curator'),
+      },
+      { id:'meg', x: 660, y: 360, name:'MEG', color:'#c8732a',
+        lines:[
+          'You scoped it?',
+          'The crowd doesn’t care what you’re wearing.',
+          'But you do. That’s the point.',
+          '(The set is booked. REFINED archetype unlocked.)',
+        ],
+        onDone: () => refinedStep('meg'),
+      },
+    ],
+    items: [
+      { id:'camera', x: 360, y: 360, name:'Film Camera',
+        sprite:'camera', stat:{clarity:10}, msg:'Picked up: Film Camera (+10 CLARITY)' },
+    ],
+    portals: [
+      { x: 8, y: 280, w: 16, h: 80, to:'lisbon', tx: W-50, ty: 300, label:'← LISBON' },
+      { x: 380, y: HUD_H, w: 80, h: 16, to:'budapest', tx: 400, ty: H-60, label:'↑ BUDAPEST' },
+      { x: W-24, y: 460, w: 16, h: 80, to:'studio',   tx: 40, ty: 300, label:'→ STUDIO' },
+    ],
+  },
+
+  budapest: {
+    name: 'BUDAPEST',
+    sub:  'Erzsébetváros · fog',
+    ground: '#1c2230',
+    accent: '#7da0c8',
+    tint:   'rgba(125,160,200,0.06)',
+    walls: [
+      rect(0, HUD_H, W, 8),
+      rect(0, H-8, W, 8),
+      rect(0, HUD_H, 8, H-HUD_H),
+      rect(W-8, HUD_H, 8, H-HUD_H),
+      // boulevard divider
+      rect(120, 240, W-240, 6),
+      // thermal bath silhouette
+      rect(60, 360, 160, 80),
+      rect(580, 360, 160, 80),
+      // jazz bar booth (RAKISH hidden vinyl is inside)
+      rect(640, 100, 120, 80),
+    ],
+    decor: 'budapest',
+    npcs: [
+      { id:'historian', x: 240, y: 180, name:'HISTORIAN', color:'#c8c0a8',
+        lines:[
+          'Andrássy is not a street, it is a thesis.',
+          'Walk it slowly. Do not hurry into the next decade.',
+        ],
+      },
+      { id:'barista', x: 460, y: 320, name:'BARISTA', color:'#c8732a',
+        lines:[
+          'Specialty? Yes, of course.',
+          'You want the late jazz bar? Past the booth, top right.',
+          'The good vinyl is never where you expect it.',
+          '(Hidden vinyl revealed in the booth.)',
+        ],
+        onDone: () => { state.hint.budapestVinyl = true; },
+      },
+    ],
+    items: [
+      { id:'coffee', x: 380, y: 140, name:'Specialty Coffee Cup',
+        sprite:'cup', stat:{momentum:5}, msg:'Picked up: Coffee Cup (+5 MOMENTUM)' },
+      // RAKISH: hidden vinyl, only interactable after talking to barista
+      { id:'rakishVinyl', x: 700, y: 140, name:'Hidden Vinyl',
+        sprite:'vinyl', hidden:true,
+        showIf: () => state.hint.budapestVinyl,
+        stat:{style:5},
+        msg:'Hidden vinyl found. RAKISH archetype unlocked.',
+        onPickup: () => state.player.archetypes.add('rakish'),
+      },
+    ],
+    portals: [
+      { x: 380, y: H-24, w: 80, h: 16, to:'barcelona', tx: 400, ty: HUD_H+40, label:'↓ BARCELONA' },
+      { x: W-24, y: 280, w: 16, h: 80, to:'nlbm', tx: 40, ty: 300, label:'→ NLBM HQ' },
+    ],
+  },
+
+  studio: {
+    name: 'THE STUDIO',
+    sub:  'Home base',
+    ground: '#1a1410',
+    accent: '#c8732a',
+    walls: [
+      rect(0, HUD_H, W, 8),
+      rect(0, H-8, W, 8),
+      rect(0, HUD_H, 8, H-HUD_H),
+      rect(W-8, HUD_H, 8, H-HUD_H),
+      // record player table
+      rect(120, 160, 100, 60),
+      // clothing rack
+      rect(360, 140, 16, 120),
+      // desk
+      rect(560, 380, 160, 40),
+    ],
+    decor: 'studio',
+    npcs: [
+      { id:'desk', x: 640, y: 360, name:'DESK', color:'#c8732a',
+        lines:[
+          'Open the doc. Score the week.',
+          '> Workshops: 1 / 3',
+          '> Creative project: shipped (40%)',
+          '> Group program: 2 conversations needed',
+          '(Ship one piece of content today.)',
+        ],
+        onDone: () => bumpStat('momentum', 5),
+      },
+      { id:'rack', x: 380, y: 220, name:'CLOTHING RACK', color:'#c8c0a8',
+        lines:[
+          'Three jackets. Three versions of you.',
+          'Dress like who you’re becoming.',
+        ],
+        onDone: () => bumpStat('style', 5),
+      },
+    ],
+    items: [
+      { id:'lav', x: 160, y: 200, name:'Lav Mic (Hollyland Lark M2)',
+        sprite:'mic', stat:{momentum:10},
+        msg:'Picked up: Lav Mic (+10 MOMENTUM)' },
+      // Final collectible – appears only when all 3 archetypes are complete
+      { id:'capsule', x: 400, y: 380, name:'The Capsule Document',
+        sprite:'doc',
+        showIf: () => state.player.archetypes.size >= 3,
+        onPickup: () => { state.scene = 'win'; },
+        msg:'THE CAPSULE.' },
+    ],
+    portals: [
+      { x: 8, y: 460, w: 16, h: 80, to:'barcelona', tx: W-50, ty: 480, label:'← BARCELONA' },
+      { x: 380, y: H-24, w: 80, h: 16, to:'nlbm', tx: 400, ty: HUD_H+40, label:'↓ NLBM HQ' },
+    ],
+  },
+
+  nlbm: {
+    name: 'NLBM HQ',
+    sub:  'Slack o’clock',
+    ground: '#202428',
+    accent: '#7da0c8',
+    walls: [
+      rect(0, HUD_H, W, 8),
+      rect(0, H-8, W, 8),
+      rect(0, HUD_H, 8, H-HUD_H),
+      rect(W-8, HUD_H, 8, H-HUD_H),
+      // open-plan dividers (Slack-parody panels)
+      rect(140, 140, 4, 320),
+      rect(380, 140, 4, 320),
+      rect(620, 140, 4, 320),
+      rect(60, 460, 680, 4),
+    ],
+    decor: 'nlbm',
+    npcs: [
+      { id:'rob', x: 90, y: 280, name:'ROB', color:'#7da0c8',
+        lines:[
+          'Your members are stuck. You already know why.',
+          'What are you not saying?',
+        ],
+        onDone: () => bumpStat('clarity', 4),
+      },
+      { id:'steph', x: 240, y: 280, name:'STEPHANIE', color:'#a0a8b0',
+        lines:[
+          'Triage the inbox. Don’t live in it.',
+          'Five messages. Three buckets. Pick fast.',
+        ],
+        onDone: () => triggerInbox(),
+      },
+      { id:'eric', x: 480, y: 280, name:'ERIC', color:'#c8c0a8',
+        lines:[
+          'Boring is a feature.',
+          'Ship the boring version of the offer this week.',
+        ],
+        onDone: () => bumpStat('momentum', 4),
+      },
+      { id:'dawn', x: 700, y: 280, name:'DAWN', color:'#c8732a',
+        lines:[
+          'You don’t need a louder funnel.',
+          'You need a smaller, warmer room.',
+        ],
+        onDone: () => bumpStat('clarity', 4),
+      },
+    ],
+    items: [
+      { id:'agm', x: 580, y: 200, name:'AGM Membership Badge',
+        sprite:'badge', stat:{clarity:10}, msg:'Picked up: AGM Badge (+10 CLARITY)' },
+    ],
+    portals: [
+      { x: 380, y: HUD_H, w: 80, h: 16, to:'studio', tx: 400, ty: H-60, label:'↑ STUDIO' },
+      { x: 8, y: 280, w: 16, h: 80, to:'budapest', tx: W-50, ty: 300, label:'← BUDAPEST' },
+    ],
+  },
+};
+
+// =========================================================
+// STATE
+// =========================================================
+
+const state = {
+  scene: 'intro', // intro | playing | dialog | pause | transition | challenge | inbox | win
+  zone: 'lisbon',
+  player: {
+    x: 80, y: 320,
+    w: 18, h: 26,
+    speed: 2.4,
+    facing: 'down',
+    walkPhase: 0,
+    moving: false,
+    stats: { style: 50, clarity: 30, momentum: 40 },
+    collectibles: new Set(),
+    archetypes: new Set(),
+    limping: true,
+  },
+  picked: new Set(),     // item ids already picked across zones
+  talkedTo: new Set(),   // npc ids already completed
+  dialog: { active:false, npc:null, lines:[], idx:0 },
+  pause: false,
+  transition: { active:false, t:0, phase:'out', toZone:null, tx:0, ty:0 },
+  toast: { text:'', t:0 },
+  hint: { budapestVinyl:false },
+
+  rugged: { active:false, timer:0, lastMoveAt:0, complete:false },
+  refined: { sequence: [], complete:false },
+
+  inbox: { active:false, idx:0, score:0, msgs:[
+    { from:'Rob',       text:'Need your input on member onboarding flow.',  correct:'week' },
+    { from:'Stripe',    text:'Your weekly transfer is on its way.',         correct:'ignore' },
+    { from:'Meg',       text:'DJ booking confirmed for Friday — bring lav.', correct:'today' },
+    { from:'LinkedIn',  text:'Someone you don’t know endorsed you.',   correct:'ignore' },
+    { from:'Dawn',      text:'Group program copy needs your eyes by EOD.',  correct:'today' },
+  ]},
+
+  time: 0,
+  lastTs: 0,
+};
+
+// =========================================================
+// INPUT
+// =========================================================
+
+const keys = {};
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  // global
+  if (k === 'escape') {
+    if (state.scene === 'win') return;
+    if (state.scene === 'dialog') return; // can't pause mid-dialog
+    if (state.scene === 'inbox') return;
+    state.pause = !state.pause;
+    e.preventDefault();
+    return;
+  }
+  if (state.scene === 'intro') {
+    if (k === ' ' || k === 'enter') { state.scene = 'playing'; e.preventDefault(); }
+    return;
+  }
+  if (state.scene === 'win') {
+    if (k === ' ' || k === 'enter') { resetGame(); }
+    return;
+  }
+  if (state.scene === 'dialog') {
+    if (k === ' ' || k === 'e' || k === 'enter') { advanceDialog(); e.preventDefault(); }
+    return;
+  }
+  if (state.scene === 'inbox') {
+    if (k === '1') answerInbox('today');
+    if (k === '2') answerInbox('week');
+    if (k === '3') answerInbox('ignore');
+    e.preventDefault();
+    return;
+  }
+  if (state.scene === 'playing' && (k === ' ' || k === 'e')) {
+    tryInteract();
+    e.preventDefault();
+  }
+});
+window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+
+// =========================================================
+// HELPERS
+// =========================================================
+
+function bumpStat(k, n) {
+  state.player.stats[k] = Math.max(0, Math.min(100, state.player.stats[k] + n));
+}
+
+function showToast(text) { state.toast = { text, t: 2.6 }; }
+
+function currentZone() { return ZONES[state.zone]; }
+
+function aabb(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function playerBox() {
+  return { x: state.player.x - state.player.w/2, y: state.player.y - state.player.h, w: state.player.w, h: state.player.h };
+}
+
+// =========================================================
+// MOVEMENT + COLLISION
+// =========================================================
+
+function update(dt) {
+  state.time += dt;
+  if (state.toast.t > 0) state.toast.t -= dt;
+
+  if (state.scene === 'intro' || state.scene === 'win') return;
+  if (state.pause || state.scene === 'dialog' || state.scene === 'inbox') return;
+
+  if (state.scene === 'transition') return updateTransition(dt);
+
+  // Momentum decay (Mental Projector nod): drains slowly when idle
+  const p = state.player;
+  let dx = 0, dy = 0;
+  if (keys['arrowleft']  || keys['a']) dx -= 1;
+  if (keys['arrowright'] || keys['d']) dx += 1;
+  if (keys['arrowup']    || keys['w']) dy -= 1;
+  if (keys['arrowdown']  || keys['s']) dy += 1;
+
+  const moving = dx !== 0 || dy !== 0;
+  p.moving = moving;
+
+  if (moving) {
+    if (dx && dy) { dx *= 0.7071; dy *= 0.7071; }
+    let speed = p.speed;
+    if (p.limping) speed *= 0.55;
+    // refined / rugged complete -> faster
+    if (p.archetypes.size >= 1) speed = Math.max(speed, p.speed * 0.9);
+
+    const nx = p.x + dx * speed;
+    const ny = p.y + dy * speed;
+
+    // try X
+    const tryX = { x: nx - p.w/2, y: p.y - p.h, w: p.w, h: p.h };
+    if (!collidesAt(tryX)) p.x = nx;
+    const tryY = { x: p.x - p.w/2, y: ny - p.h, w: p.w, h: p.h };
+    if (!collidesAt(tryY)) p.y = ny;
+
+    if (Math.abs(dy) > Math.abs(dx)) p.facing = dy > 0 ? 'down' : 'up';
+    else p.facing = dx > 0 ? 'right' : 'left';
+    p.walkPhase = (p.walkPhase + dt * 8) % 4;
+
+    // momentum gently builds while moving
+    p.stats.momentum = Math.min(100, p.stats.momentum + dt * 1.2);
+
+    // RUGGED challenge: needs continuous movement
+    if (state.rugged.active) {
+      state.rugged.lastMoveAt = state.time;
+      state.rugged.timer += dt;
+      if (state.rugged.timer >= 30 && !state.rugged.complete) {
+        state.rugged.complete = true;
+        state.rugged.active = false;
+        p.archetypes.add('rugged');
+        p.limping = false;
+        showToast('RUGGED archetype unlocked. The leg is healing.');
+      }
+    }
+  } else {
+    // idle momentum decay
+    p.stats.momentum = Math.max(0, p.stats.momentum - dt * 2.2);
+    if (state.rugged.active) {
+      // if stopped > 1.5s, reset the timer
+      if (state.time - state.rugged.lastMoveAt > 1.5) {
+        if (state.rugged.timer > 0) showToast('You stopped. Recovery walk reset.');
+        state.rugged.timer = 0;
+      }
+    }
+  }
+
+  // clamp to play area
+  if (p.x < 16) p.x = 16;
+  if (p.x > W - 16) p.x = W - 16;
+  if (p.y < HUD_H + 24) p.y = HUD_H + 24;
+  if (p.y > H - 8) p.y = H - 8;
+
+  // portal check
+  for (const portal of currentZone().portals) {
+    if (aabb(playerBox(), portal)) { triggerTransition(portal); return; }
+  }
+}
+
+function collidesAt(box) {
+  for (const w of currentZone().walls) {
+    if (aabb(box, w)) return true;
+  }
+  return false;
+}
+
+// =========================================================
+// INTERACTION
+// =========================================================
+
+function tryInteract() {
+  const z = currentZone();
+  const p = state.player;
+  // pickup nearest item
+  for (const it of z.items) {
+    if (state.picked.has(it.id)) continue;
+    if (it.showIf && !it.showIf()) continue;
+    if (it.hidden && it.id === 'denim') {
+      // denim chest only "shows" once you bump into it; allow interact at close range
+    }
+    const dx = p.x - it.x, dy = (p.y - 12) - it.y;
+    if (dx*dx + dy*dy < 28*28) {
+      state.picked.add(it.id);
+      p.collectibles.add(it.id);
+      if (it.stat) for (const k in it.stat) bumpStat(k, it.stat[k]);
+      if (it.onPickup) it.onPickup();
+      showToast(it.msg || ('Picked up: ' + it.name));
+      return;
+    }
+  }
+  // talk to nearest npc
+  for (const n of z.npcs) {
+    const dx = p.x - n.x, dy = (p.y - 12) - n.y;
+    if (dx*dx + dy*dy < 36*36) {
+      openDialog(n);
+      return;
+    }
+  }
+}
+
+function openDialog(npc) {
+  state.dialog = { active:true, npc, lines: npc.lines.slice(), idx: 0 };
+  state.scene = 'dialog';
+}
+
+function advanceDialog() {
+  state.dialog.idx++;
+  if (state.dialog.idx >= state.dialog.lines.length) {
+    const npc = state.dialog.npc;
+    state.dialog.active = false;
+    state.scene = 'playing';
+    if (!state.talkedTo.has(npc.id)) {
+      state.talkedTo.add(npc.id);
+      bumpStat('clarity', 2);
+      if (npc.onDone) npc.onDone();
+    }
+  }
+}
+
+// =========================================================
+// CHALLENGES
+// =========================================================
+
+function startRugged() {
+  if (state.rugged.complete) return;
+  state.rugged.active = true;
+  state.rugged.timer = 0;
+  state.rugged.lastMoveAt = state.time;
+  showToast('RUGGED: walk for 30s without stopping.');
+}
+
+function refinedStep(id) {
+  if (state.refined.complete) return;
+  state.refined.sequence.push(id);
+  const correct = ['vendor', 'curator', 'meg'];
+  // check prefix
+  for (let i = 0; i < state.refined.sequence.length; i++) {
+    if (state.refined.sequence[i] !== correct[i]) {
+      state.refined.sequence = [];
+      showToast('REFINED: wrong order. Start over from the vendor.');
+      // also let them re-talk
+      state.talkedTo.delete('vendor');
+      state.talkedTo.delete('curator');
+      state.talkedTo.delete('meg');
+      return;
+    }
+  }
+  if (state.refined.sequence.length === 3) {
+    state.refined.complete = true;
+    state.player.archetypes.add('refined');
+    showToast('REFINED archetype unlocked.');
+  }
+}
+
+function triggerInbox() {
+  state.inbox.idx = 0;
+  state.inbox.score = 0;
+  state.inbox.active = true;
+  state.scene = 'inbox';
+}
+
+function answerInbox(choice) {
+  const m = state.inbox.msgs[state.inbox.idx];
+  if (m.correct === choice) state.inbox.score++;
+  state.inbox.idx++;
+  if (state.inbox.idx >= state.inbox.msgs.length) {
+    state.inbox.active = false;
+    state.scene = 'playing';
+    if (state.inbox.score >= 4) {
+      bumpStat('clarity', 8);
+      showToast('Inbox triaged cleanly. +8 CLARITY');
+    } else {
+      bumpStat('clarity', 3);
+      showToast('Inbox: ' + state.inbox.score + '/5. +3 CLARITY');
+    }
+  }
+}
+
+// =========================================================
+// TRANSITIONS
+// =========================================================
+
+function triggerTransition(portal) {
+  state.transition = { active:true, t:0, phase:'out', toZone: portal.to, tx: portal.tx, ty: portal.ty };
+  state.scene = 'transition';
+}
+
+function updateTransition(dt) {
+  state.transition.t += dt;
+  if (state.transition.phase === 'out' && state.transition.t >= 0.4) {
+    state.zone = state.transition.toZone;
+    state.player.x = state.transition.tx;
+    state.player.y = state.transition.ty;
+    state.transition.phase = 'in';
+    state.transition.t = 0;
+  } else if (state.transition.phase === 'in' && state.transition.t >= 0.4) {
+    state.transition.active = false;
+    state.scene = 'playing';
+  }
+}
+
+// =========================================================
+// RENDER
+// =========================================================
+
+function render() {
+  ctx.fillStyle = COL.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (state.scene === 'intro') return drawIntro();
+  if (state.scene === 'win')   return drawWin();
+
+  drawZone();
+  drawItems();
+  drawNpcs();
+  drawPlayer();
+  drawTint();
+  drawHud();
+  drawProximityHint();
+
+  if (state.scene === 'dialog') drawDialog();
+  if (state.scene === 'inbox')  drawInbox();
+  if (state.pause)              drawPause();
+  if (state.scene === 'transition') drawTransition();
+  drawToast();
+  drawFilmGrain();
+}
+
+// ----- backgrounds & decor
+
+function drawZone() {
+  const z = currentZone();
+  // ground
+  ctx.fillStyle = z.ground;
+  ctx.fillRect(0, HUD_H, W, H - HUD_H);
+
+  // tile grid (very faint)
+  ctx.strokeStyle = 'rgba(255,255,255,0.025)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += TILE) {
+    ctx.beginPath(); ctx.moveTo(x+0.5, HUD_H); ctx.lineTo(x+0.5, H); ctx.stroke();
+  }
+  for (let y = HUD_H; y < H; y += TILE) {
+    ctx.beginPath(); ctx.moveTo(0, y+0.5); ctx.lineTo(W, y+0.5); ctx.stroke();
+  }
+
+  // decor per zone
+  if (z.decor === 'lisbon')    decorLisbon();
+  if (z.decor === 'barcelona') decorBarcelona();
+  if (z.decor === 'budapest')  decorBudapest();
+  if (z.decor === 'studio')    decorStudio();
+  if (z.decor === 'nlbm')      decorNlbm();
+
+  // walls
+  ctx.fillStyle = '#0a0705';
+  for (const w of z.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
+  // wall accent line (top)
+  ctx.fillStyle = z.accent + '40';
+  for (const w of z.walls) ctx.fillRect(w.x, w.y, w.w, 1);
+
+  // portals
+  for (const p of z.portals) {
+    ctx.fillStyle = z.accent + '55';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.strokeStyle = z.accent;
+    ctx.strokeRect(p.x+0.5, p.y+0.5, p.w-1, p.h-1);
+    ctx.fillStyle = z.accent;
+    ctx.font = '9px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.label, p.x + p.w/2, p.y + p.h + 12);
+  }
+}
+
+function decorLisbon() {
+  // tram line
+  ctx.fillStyle = '#c8a04a';
+  ctx.fillRect(80, HUD_H + 36, W - 160, 2);
+  ctx.fillStyle = '#c8a04a40';
+  for (let x = 80; x < W - 80; x += 12) ctx.fillRect(x, HUD_H + 32, 8, 2);
+  // azulejo planters (decorative)
+  for (const p of [[120,440],[640,200]]) {
+    ctx.fillStyle = '#1f5a6b';
+    ctx.fillRect(p[0], p[1], 40, 40);
+    ctx.fillStyle = '#3a8a9b';
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      if ((i+j) % 2 === 0) ctx.fillRect(p[0]+i*10, p[1]+j*10, 9, 9);
+    }
+  }
+  // benches
+  for (const b of [[220,280,64,18],[520,360,80,18]]) {
+    ctx.fillStyle = '#5a3818';
+    ctx.fillRect(b[0], b[1], b[2], b[3]);
+  }
+  // distant string lights
+  ctx.fillStyle = '#c8732a';
+  for (let i = 0; i < 18; i++) {
+    const x = 80 + i * 38;
+    const y = HUD_H + 14 + Math.sin(i*0.8) * 4;
+    ctx.fillRect(x, y, 2, 2);
+  }
+}
+
+function decorBarcelona() {
+  // dusk gradient overlay
+  const grd = ctx.createLinearGradient(0, HUD_H, 0, H);
+  grd.addColorStop(0, 'rgba(200,115,42,0.10)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, HUD_H, W, H - HUD_H);
+  // modernist tiles
+  ctx.strokeStyle = 'rgba(200,115,42,0.12)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 64) for (let y = HUD_H; y < H; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, y + 32); ctx.lineTo(x + 32, y); ctx.lineTo(x + 64, y + 32); ctx.lineTo(x + 32, y + 64); ctx.closePath();
+    ctx.stroke();
+  }
+  // gallery wall
+  ctx.fillStyle = '#0a0705';
+  ctx.fillRect(280, 460, 240, 14);
+  ctx.fillStyle = '#c8732a';
+  ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('MACBA', 400, 458);
+}
+
+function decorBudapest() {
+  // fog gradient
+  const grd = ctx.createLinearGradient(0, HUD_H, 0, H);
+  grd.addColorStop(0, 'rgba(125,160,200,0.10)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, HUD_H, W, H - HUD_H);
+  // baths
+  ctx.fillStyle = '#0a0705';
+  ctx.fillRect(60, 360, 160, 80);
+  ctx.fillRect(580, 360, 160, 80);
+  ctx.fillStyle = '#7da0c8';
+  ctx.beginPath(); ctx.arc(140, 360, 38, Math.PI, 2*Math.PI); ctx.fill();
+  ctx.beginPath(); ctx.arc(660, 360, 38, Math.PI, 2*Math.PI); ctx.fill();
+  ctx.fillStyle = '#7da0c844';
+  ctx.fillRect(60, 360, 160, 6);
+  ctx.fillRect(580, 360, 160, 6);
+  // jazz bar booth
+  ctx.fillStyle = '#0a0705';
+  ctx.fillRect(640, 100, 120, 80);
+  ctx.fillStyle = '#c8732a';
+  ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('LATE JAZZ', 700, 96);
+}
+
+function decorStudio() {
+  // wood floor planks
+  ctx.fillStyle = 'rgba(255,200,140,0.04)';
+  for (let y = HUD_H + 8; y < H; y += 22) ctx.fillRect(8, y, W - 16, 1);
+  // record player table
+  ctx.fillStyle = '#3a2418';
+  ctx.fillRect(120, 160, 100, 60);
+  ctx.fillStyle = '#0a0705';
+  ctx.beginPath(); ctx.arc(170, 190, 22, 0, 2*Math.PI); ctx.fill();
+  ctx.fillStyle = '#c8732a';
+  ctx.beginPath(); ctx.arc(170, 190, 4, 0, 2*Math.PI); ctx.fill();
+  // clothing rack (rod is wall already; draw jackets)
+  for (let i = 0; i < 3; i++) {
+    const cs = ['#8a5a2b', '#3a3a3a', '#c8732a'];
+    ctx.fillStyle = cs[i];
+    ctx.fillRect(330 + i*22, 160, 14, 70);
+  }
+  // desk
+  ctx.fillStyle = '#3a2418';
+  ctx.fillRect(560, 380, 160, 40);
+  ctx.fillStyle = '#7da0c8';
+  ctx.fillRect(610, 388, 60, 24); // laptop screen
+  ctx.fillStyle = '#0a0705';
+  ctx.fillRect(612, 390, 56, 20);
+  ctx.fillStyle = '#c8732a';
+  ctx.font = '7px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText('SCORE.md', 614, 400);
+}
+
+function decorNlbm() {
+  // grid floor
+  ctx.strokeStyle = 'rgba(125,160,200,0.06)';
+  for (let y = HUD_H; y < H; y += 16) {
+    ctx.beginPath(); ctx.moveTo(0, y+0.5); ctx.lineTo(W, y+0.5); ctx.stroke();
+  }
+  // slack-parody panels
+  ctx.fillStyle = '#0a0705';
+  for (const x of [140, 380, 620]) ctx.fillRect(x, 140, 4, 320);
+  ctx.fillStyle = '#7da0c8';
+  ctx.font = '9px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText('# general',  20, 130);
+  ctx.fillText('# members',  160, 130);
+  ctx.fillText('# offers',   400, 130);
+  ctx.fillText('# random',   640, 130);
+}
+
+// ----- entities
+
+function drawItems() {
+  const z = currentZone();
+  for (const it of z.items) {
+    if (state.picked.has(it.id)) continue;
+    if (it.showIf && !it.showIf()) continue;
+    const bob = Math.sin(state.time * 3 + it.x) * 2;
+    drawItemSprite(it.sprite, it.x, it.y + bob);
+    // glow
+    ctx.fillStyle = COL.accent + '20';
+    ctx.beginPath(); ctx.ellipse(it.x, it.y + 18, 14, 4, 0, 0, 2*Math.PI); ctx.fill();
+  }
+}
+
+function drawItemSprite(kind, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  switch (kind) {
+    case 'vinyl':
+      ctx.fillStyle = '#0a0705';
+      ctx.beginPath(); ctx.arc(0, 0, 9, 0, 2*Math.PI); ctx.fill();
+      ctx.strokeStyle = '#3a3a3a'; ctx.lineWidth = 1;
+      for (let r = 3; r <= 7; r += 2) { ctx.beginPath(); ctx.arc(0,0,r,0,2*Math.PI); ctx.stroke(); }
+      ctx.fillStyle = COL.accent;
+      ctx.beginPath(); ctx.arc(0,0,2,0,2*Math.PI); ctx.fill();
+      break;
+    case 'camera':
+      ctx.fillStyle = '#1a1a1a';
+      ctx.fillRect(-9, -6, 18, 12);
+      ctx.fillStyle = '#3a3a3a';
+      ctx.fillRect(-3, -9, 6, 4);
+      ctx.fillStyle = COL.accent;
+      ctx.beginPath(); ctx.arc(0, 0, 4, 0, 2*Math.PI); ctx.fill();
+      ctx.fillStyle = '#0a0705';
+      ctx.beginPath(); ctx.arc(0, 0, 2, 0, 2*Math.PI); ctx.fill();
+      break;
+    case 'cup':
+      ctx.fillStyle = '#f0e6d3';
+      ctx.fillRect(-6, -7, 12, 12);
+      ctx.fillStyle = '#3a2418';
+      ctx.fillRect(-5, -6, 10, 4);
+      ctx.strokeStyle = '#f0e6d3';
+      ctx.beginPath(); ctx.arc(8, -2, 4, -Math.PI/2, Math.PI/2); ctx.stroke();
+      break;
+    case 'badge':
+      ctx.fillStyle = COL.accent;
+      ctx.beginPath();
+      ctx.moveTo(0,-9); ctx.lineTo(8,-3); ctx.lineTo(6,8); ctx.lineTo(-6,8); ctx.lineTo(-8,-3); ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#0d0d0d';
+      ctx.font = 'bold 8px Courier New'; ctx.textAlign='center';
+      ctx.fillText('AGM', 0, 3);
+      break;
+    case 'mic':
+      ctx.fillStyle = '#1a1a1a';
+      ctx.fillRect(-2, -8, 4, 12);
+      ctx.fillStyle = COL.accent;
+      ctx.beginPath(); ctx.arc(0, -8, 3, 0, 2*Math.PI); ctx.fill();
+      break;
+    case 'chest':
+      ctx.fillStyle = '#3a2418';
+      ctx.fillRect(-10, -6, 20, 14);
+      ctx.fillStyle = COL.accent;
+      ctx.fillRect(-10, -6, 20, 2);
+      ctx.fillRect(-2, -2, 4, 4);
+      break;
+    case 'doc':
+      ctx.fillStyle = '#f0e6d3';
+      ctx.fillRect(-9, -11, 18, 22);
+      ctx.fillStyle = COL.accent;
+      ctx.fillRect(-7, -8, 14, 1);
+      ctx.fillRect(-7, -5, 14, 1);
+      ctx.fillRect(-7, -2, 10, 1);
+      ctx.fillRect(-7, 1, 14, 1);
+      ctx.fillRect(-7, 4, 12, 1);
+      ctx.fillStyle = '#c8732a';
+      ctx.font = 'bold 6px Courier New'; ctx.textAlign='center';
+      ctx.fillText('CAPSULE', 0, -13);
+      break;
+  }
+  ctx.restore();
+}
+
+function drawNpcs() {
+  const z = currentZone();
+  for (const n of z.npcs) {
+    drawNpc(n);
+  }
+}
+
+function drawNpc(n) {
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath(); ctx.ellipse(n.x, n.y + 4, 10, 3, 0, 0, 2*Math.PI); ctx.fill();
+  // body
+  ctx.fillStyle = n.color;
+  ctx.fillRect(n.x - 8, n.y - 14, 16, 14);
+  // head
+  ctx.fillStyle = '#d4a373';
+  ctx.fillRect(n.x - 5, n.y - 22, 10, 8);
+  // little glow if interactable
+  const dx = state.player.x - n.x, dy = (state.player.y-12) - n.y;
+  if (dx*dx + dy*dy < 36*36) {
+    ctx.strokeStyle = COL.accent;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(n.x, n.y - 12, 18, 0, 2*Math.PI); ctx.stroke();
+  }
+  // name tag
+  ctx.fillStyle = COL.dim;
+  ctx.font = '8px Courier New'; ctx.textAlign='center';
+  ctx.fillText(n.name, n.x, n.y - 28);
+}
+
+function drawPlayer() {
+  const p = state.player;
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 2, 10, 3, 0, 0, 2*Math.PI); ctx.fill();
+  // bob
+  const bob = p.moving ? Math.floor(Math.sin(state.time * 10) * 1.2) : 0;
+  // pants
+  ctx.fillStyle = '#1a1410';
+  ctx.fillRect(p.x - 6, p.y - 10 + bob, 5, 10);
+  ctx.fillRect(p.x + 1, p.y - 10 + bob, 5, 10);
+  // jacket (rugged + refined)
+  ctx.fillStyle = p.limping ? '#7a4a23' : '#8a5a2b';
+  ctx.fillRect(p.x - 8, p.y - 22 + bob, 16, 13);
+  // belt accent
+  ctx.fillStyle = COL.accent;
+  ctx.fillRect(p.x - 8, p.y - 11 + bob, 16, 1);
+  // collar
+  ctx.fillStyle = '#5a3818';
+  ctx.fillRect(p.x - 8, p.y - 22 + bob, 16, 2);
+  // head
+  ctx.fillStyle = '#d4a373';
+  ctx.fillRect(p.x - 5, p.y - 30 + bob, 10, 8);
+  // hair
+  ctx.fillStyle = '#1a1410';
+  ctx.fillRect(p.x - 5, p.y - 30 + bob, 10, 3);
+  // eyes (facing-aware)
+  ctx.fillStyle = '#0d0d0d';
+  if (p.facing === 'down') {
+    ctx.fillRect(p.x - 3, p.y - 26 + bob, 1, 1);
+    ctx.fillRect(p.x + 2, p.y - 26 + bob, 1, 1);
+  } else if (p.facing === 'up') {
+    // no eyes
+  } else if (p.facing === 'left') {
+    ctx.fillRect(p.x - 3, p.y - 26 + bob, 1, 1);
+  } else {
+    ctx.fillRect(p.x + 2, p.y - 26 + bob, 1, 1);
+  }
+  // limp indicator
+  if (p.limping) {
+    ctx.strokeStyle = COL.accent;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(p.x + 6, p.y - 4, 4, 0, 2*Math.PI); ctx.stroke();
+  }
+}
+
+// ----- HUD
+
+function drawHud() {
+  const z = currentZone();
+  // top strip
+  ctx.fillStyle = '#06040a';
+  ctx.fillRect(0, 0, W, HUD_H);
+  ctx.fillStyle = COL.accent + '40';
+  ctx.fillRect(0, HUD_H - 1, W, 1);
+
+  // zone name
+  ctx.fillStyle = COL.text;
+  ctx.font = 'bold 14px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(z.name, 16, 22);
+  ctx.fillStyle = COL.dim;
+  ctx.font = '10px Courier New';
+  ctx.fillText(z.sub, 16, 38);
+
+  // archetypes
+  const arches = ['rugged','refined','rakish'];
+  ctx.font = '9px Courier New';
+  ctx.textAlign = 'left';
+  for (let i = 0; i < arches.length; i++) {
+    const a = arches[i];
+    const got = state.player.archetypes.has(a);
+    ctx.fillStyle = got ? COL.accent : COL.dim;
+    ctx.fillText((got ? '◆ ' : '◇ ') + a.toUpperCase(), 200 + i * 90, 22);
+  }
+  ctx.fillStyle = COL.dim;
+  ctx.font = '8px Courier New';
+  ctx.fillText('archetypes', 200, 38);
+
+  // stats bars (top right)
+  const stats = state.player.stats;
+  drawStatBar('STYLE',    stats.style,    W - 180, 10);
+  drawStatBar('CLARITY',  stats.clarity,  W - 180, 24);
+  drawStatBar('MOMENTUM', stats.momentum, W - 180, 38);
+
+  // rugged challenge timer overlay
+  if (state.rugged.active) {
+    const left = Math.max(0, 30 - state.rugged.timer);
+    ctx.fillStyle = COL.accent;
+    ctx.font = 'bold 10px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('RECOVERY WALK · ' + left.toFixed(1) + 's', W/2, 22);
+    ctx.fillStyle = COL.dim;
+    ctx.font = '8px Courier New';
+    ctx.fillText('keep moving', W/2, 38);
+  }
+}
+
+function drawStatBar(label, val, x, y) {
+  ctx.fillStyle = COL.dim;
+  ctx.font = '8px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText(label, x, y - 1);
+  ctx.fillStyle = '#1a1410';
+  ctx.fillRect(x + 70, y - 8, 100, 8);
+  ctx.fillStyle = COL.accent;
+  ctx.fillRect(x + 70, y - 8, val, 8);
+  ctx.strokeStyle = COL.accent + '40';
+  ctx.strokeRect(x + 70 + 0.5, y - 8 + 0.5, 100, 8);
+}
+
+function drawProximityHint() {
+  const p = state.player;
+  const z = currentZone();
+  let hint = null;
+  for (const n of z.npcs) {
+    const dx = p.x - n.x, dy = (p.y-12) - n.y;
+    if (dx*dx + dy*dy < 36*36) { hint = 'SPACE · talk to ' + n.name; break; }
+  }
+  if (!hint) for (const it of z.items) {
+    if (state.picked.has(it.id)) continue;
+    if (it.showIf && !it.showIf()) continue;
+    const dx = p.x - it.x, dy = (p.y-12) - it.y;
+    if (dx*dx + dy*dy < 28*28) { hint = 'SPACE · take ' + it.name; break; }
+  }
+  if (hint) {
+    ctx.fillStyle = COL.accent;
+    ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText(hint, p.x, p.y - 38);
+  }
+}
+
+// ----- dialog
+
+function drawDialog() {
+  const d = state.dialog;
+  const boxY = H - 150;
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, boxY, W, 150);
+  ctx.fillStyle = COL.accent;
+  ctx.fillRect(0, boxY, W, 1);
+  // name tag
+  ctx.fillStyle = COL.accent;
+  ctx.fillRect(20, boxY - 18, Math.max(80, d.npc.name.length * 8 + 16), 18);
+  ctx.fillStyle = COL.bg;
+  ctx.font = 'bold 11px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText(d.npc.name, 28, boxY - 5);
+  // text
+  ctx.fillStyle = COL.text;
+  ctx.font = '13px Courier New';
+  wrapText(d.lines[d.idx] || '', 32, boxY + 36, W - 64, 20);
+  // continue indicator
+  ctx.fillStyle = COL.dim;
+  ctx.font = '9px Courier New'; ctx.textAlign = 'right';
+  ctx.fillText('SPACE ▸', W - 24, H - 14);
+}
+
+function wrapText(text, x, y, maxW, lh) {
+  const words = text.split(' ');
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW) {
+      ctx.fillText(line, x, y);
+      line = w;
+      y += lh;
+    } else {
+      line = test;
+    }
+  }
+  if (line) ctx.fillText(line, x, y);
+}
+
+// ----- inbox
+
+function drawInbox() {
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = COL.accent;
+  ctx.font = 'bold 14px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('INBOX TRIAGE', W/2, 80);
+  ctx.fillStyle = COL.dim;
+  ctx.font = '10px Courier New';
+  ctx.fillText('Five messages. Three buckets. Pick fast.', W/2, 100);
+
+  const m = state.inbox.msgs[state.inbox.idx];
+  // card
+  ctx.fillStyle = '#1a1410';
+  ctx.fillRect(120, 180, W - 240, 160);
+  ctx.strokeStyle = COL.accent;
+  ctx.strokeRect(120.5, 180.5, W - 241, 159);
+  ctx.fillStyle = COL.text;
+  ctx.font = 'bold 12px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText('From: ' + m.from, 140, 210);
+  ctx.font = '12px Courier New';
+  wrapText(m.text, 140, 240, W - 280, 20);
+
+  // options
+  ctx.fillStyle = COL.accent;
+  ctx.font = '11px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('[1] ACT TODAY    [2] ACT THIS WEEK    [3] IGNORE', W/2, 400);
+  ctx.fillStyle = COL.dim;
+  ctx.font = '9px Courier New';
+  ctx.fillText((state.inbox.idx + 1) + ' / ' + state.inbox.msgs.length + ' · score ' + state.inbox.score, W/2, 430);
+}
+
+// ----- pause / inventory
+
+function drawPause() {
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = COL.accent;
+  ctx.font = 'bold 14px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('INVENTORY · PAUSED', W/2, 80);
+
+  ctx.fillStyle = COL.text;
+  ctx.font = '11px Courier New'; ctx.textAlign = 'left';
+  const items = [
+    ['vinyl',  'Vinyl Record (Jazz)',         'Lisbon'],
+    ['camera', 'Film Camera',                 'Barcelona'],
+    ['coffee', 'Specialty Coffee Cup',        'Budapest'],
+    ['agm',    'AGM Membership Badge',        'NLBM HQ'],
+    ['lav',    'Lav Mic (Hollyland Lark M2)', 'Studio'],
+    ['denim',  'Vintage Denim Jacket',        'Hidden chest'],
+    ['rakishVinyl','Hidden Vinyl (Rakish)',   'Budapest jazz bar'],
+    ['capsule','THE CAPSULE DOCUMENT',        'Studio'],
+  ];
+  let y = 130;
+  for (const [id, name, loc] of items) {
+    const got = state.picked.has(id);
+    ctx.fillStyle = got ? COL.accent : COL.dim;
+    ctx.fillText((got ? '◆ ' : '◇ ') + name, 140, y);
+    ctx.fillStyle = COL.dim;
+    ctx.textAlign = 'right';
+    ctx.fillText(loc, W - 140, y);
+    ctx.textAlign = 'left';
+    y += 22;
+  }
+
+  // archetypes
+  y += 14;
+  ctx.fillStyle = COL.dim;
+  ctx.font = '10px Courier New';
+  ctx.fillText('ARCHETYPES', 140, y); y += 16;
+  for (const a of ['rugged', 'refined', 'rakish']) {
+    const got = state.player.archetypes.has(a);
+    ctx.fillStyle = got ? COL.accent : COL.dim;
+    ctx.font = '11px Courier New';
+    ctx.fillText((got ? '◆ ' : '◇ ') + a.toUpperCase(), 140, y);
+    y += 16;
+  }
+
+  ctx.fillStyle = COL.dim;
+  ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('ESC · resume', W/2, H - 40);
+}
+
+// ----- transition fade
+
+function drawTransition() {
+  let a;
+  if (state.transition.phase === 'out') a = state.transition.t / 0.4;
+  else a = 1 - state.transition.t / 0.4;
+  a = Math.max(0, Math.min(1, a));
+  ctx.fillStyle = 'rgba(0,0,0,' + a + ')';
+  ctx.fillRect(0, 0, W, H);
+}
+
+// ----- toast
+
+function drawToast() {
+  if (state.toast.t <= 0) return;
+  const a = Math.min(1, state.toast.t);
+  ctx.fillStyle = 'rgba(0,0,0,' + (0.78 * a) + ')';
+  ctx.fillRect(W/2 - 220, H - 200, 440, 32);
+  ctx.fillStyle = COL.accent;
+  ctx.fillRect(W/2 - 220, H - 200, 2, 32);
+  ctx.fillStyle = COL.text;
+  ctx.font = '11px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText(state.toast.text, W/2, H - 180);
+}
+
+// ----- film grain
+
+function drawFilmGrain() {
+  // very subtle
+  const len = 220;
+  for (let i = 0; i < len; i++) {
+    const x = Math.random() * W;
+    const y = Math.random() * H;
+    const a = Math.random() * 0.04;
+    ctx.fillStyle = 'rgba(240,230,211,' + a + ')';
+    ctx.fillRect(x, y, 1, 1);
+  }
+}
+
+function drawTint() {
+  const z = currentZone();
+  if (!z.tint) return;
+  ctx.fillStyle = z.tint;
+  ctx.fillRect(0, HUD_H, W, H - HUD_H);
+}
+
+// ----- intro
+
+function drawIntro() {
+  // border
+  ctx.fillStyle = '#06040a';
+  ctx.fillRect(0, 0, W, H);
+
+  // title
+  ctx.fillStyle = COL.accent;
+  ctx.font = 'bold 28px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('KEVIN: THE GAME', W/2, 200);
+  ctx.fillStyle = COL.dim;
+  ctx.font = '11px Courier New';
+  ctx.fillText('a small interactive video game of your life', W/2, 224);
+
+  ctx.fillStyle = COL.text;
+  ctx.font = '12px Courier New'; ctx.textAlign = 'center';
+  const lines = [
+    '',
+    'You start in Lisbon with a soleus tear.',
+    'Walk through five places. Talk to the people who matter.',
+    'Collect three masculine archetypes — RUGGED, REFINED, RAKISH —',
+    'then return to the Studio to ship THE CAPSULE.',
+    '',
+    'WASD or arrow keys to move.',
+    'SPACE to talk and pick things up.',
+    'ESC to open inventory.',
+  ];
+  let y = 290;
+  for (const l of lines) { ctx.fillText(l, W/2, y); y += 22; }
+
+  // pulse prompt
+  const pulse = 0.5 + 0.5 * Math.sin(state.time * 3);
+  ctx.fillStyle = 'rgba(200,115,42,' + (0.4 + 0.6*pulse) + ')';
+  ctx.font = 'bold 12px Courier New';
+  ctx.fillText('PRESS SPACE TO BEGIN', W/2, H - 80);
+
+  ctx.fillStyle = COL.dim;
+  ctx.font = '9px Courier New';
+  ctx.fillText('Built for Kevin Hermann. The game is the framework.', W/2, H - 30);
+
+  drawFilmGrain();
+}
+
+// ----- win
+
+function drawWin() {
+  ctx.fillStyle = COL.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = COL.accent;
+  ctx.font = 'bold 22px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('THE CAPSULE IS COMPLETE.', W/2, 160);
+
+  ctx.fillStyle = COL.text;
+  ctx.font = '13px Courier New';
+  const s = state.player.stats;
+  ctx.fillText('STYLE      ' + Math.round(s.style),     W/2, 230);
+  ctx.fillText('CLARITY    ' + Math.round(s.clarity),   W/2, 252);
+  ctx.fillText('MOMENTUM   ' + Math.round(s.momentum),  W/2, 274);
+
+  ctx.fillStyle = COL.dim;
+  ctx.font = 'italic 13px Courier New';
+  ctx.fillText('"Dress like who you’re becoming."', W/2, 340);
+
+  ctx.fillStyle = COL.accent;
+  ctx.font = '11px Courier New';
+  ctx.fillText('— K.', W/2, 364);
+
+  // playstyle blurb
+  const tag = playstyleTag();
+  ctx.fillStyle = COL.text;
+  ctx.font = '11px Courier New';
+  ctx.fillText('PLAYSTYLE: ' + tag, W/2, 420);
+
+  // restart prompt
+  const pulse = 0.5 + 0.5 * Math.sin(state.time * 3);
+  ctx.fillStyle = 'rgba(200,115,42,' + (0.4 + 0.6*pulse) + ')';
+  ctx.font = 'bold 11px Courier New';
+  ctx.fillText('PRESS SPACE TO PLAY AGAIN', W/2, H - 60);
+
+  drawFilmGrain();
+}
+
+function playstyleTag() {
+  const s = state.player.stats;
+  const top = Object.entries(s).sort((a,b) => b[1] - a[1])[0][0];
+  if (top === 'style')    return 'editorial flâneur';
+  if (top === 'clarity')  return 'quiet operator';
+  return 'momentum monk';
+}
+
+// =========================================================
+// LOOP
+// =========================================================
+
+function frame(ts) {
+  if (!state.lastTs) state.lastTs = ts;
+  const dt = Math.min(0.05, (ts - state.lastTs) / 1000);
+  state.lastTs = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+function resetGame() {
+  state.scene = 'playing';
+  state.zone = 'lisbon';
+  state.player.x = 80; state.player.y = 320;
+  state.player.stats = { style: 50, clarity: 30, momentum: 40 };
+  state.player.collectibles = new Set();
+  state.player.archetypes = new Set();
+  state.player.limping = true;
+  state.picked = new Set();
+  state.talkedTo = new Set();
+  state.rugged = { active:false, timer:0, lastMoveAt:0, complete:false };
+  state.refined = { sequence: [], complete:false };
+  state.hint = { budapestVinyl:false };
+  state.pause = false;
+  state.dialog = { active:false, npc:null, lines:[], idx:0 };
+}
+
+requestAnimationFrame(frame);
+
+</script>
+</body>
+</html>
